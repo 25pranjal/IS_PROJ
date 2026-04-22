@@ -1,13 +1,18 @@
 import json
+import re
 import string
 import os
 import random
+import secrets
+import hashlib
+import getpass
 
 from Crypto.Cipher import AES
 from halo import Halo
 from termcolor import colored
 
 from modules.exceptions import *
+
 
 class DataManip:
     def __init__(self):
@@ -16,260 +21,213 @@ class DataManip:
         self.x_mark_ = "\u2717"
         self.specialChar_ = "!@#$%^&*()-_"
 
-    def __save_password(self, filename, data, nonce, website):
-        """Saves password to DB
-        
-        Arguments:
-            filename {str} -- DB to save to
-            data {str} -- password that will be saved
-            nonce {hexadecimal} -- converted from byte type to hexadecimal as byte type is not supported in JSON
-            website {str} -- name of the website for the given password
-        """               
+    def delete_db(self, filename, stored_master, entered_master):
+        if not os.path.isfile(filename):
+         raise PasswordFileDoesNotExist
 
+        if stored_master != entered_master:
+            raise MasterPasswordIncorrect
+
+        with open(filename, "w") as f:
+            json.dump({}, f)
+
+        return True
+    def delete_all_data(self, filename, master_file, stored_master, entered_master):
+        if not os.path.isfile(filename):
+            raise PasswordFileDoesNotExist
+
+        if stored_master != entered_master:
+            raise MasterPasswordIncorrect
+
+    # delete password database
+        with open(filename, "w") as f:
+            json.dump({}, f)
+
+    # delete master password file
+        if os.path.isfile(master_file):
+            with open(master_file, "w") as f:
+                 json.dump({}, f)
+
+    # delete recovery file if exists
+        if os.path.exists("recovery.json"):
+            os.remove("recovery.json")
+
+        return True
+    # ================= RECOVERY =================
+    def __hash_text(self, text):
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    def generate_recovery_code(self):
+        code = secrets.token_hex(4)
+        hashed = self.__hash_text(code)
+
+        with open("recovery.json", "w") as f:
+            json.dump({"recovery_code": hashed}, f)
+
+        print(colored("⚠️ Save this recovery code:", "yellow"), code)
+        return code
+
+    def verify_recovery_code(self, user_input):
+        if os.path.exists("recovery.json"):
+            with open("recovery.json", "r") as f:
+                data = json.load(f)
+            return self.__hash_text(user_input) == data.get("recovery_code")
+        return False
+
+    # ================= PASSWORD INPUT =================
+    def check_strength(self, password):
+        if len(password) < 8:
+            return "Weak"
+        if not re.search("[A-Z]", password):
+            return "Weak"
+        if not re.search("[a-z]", password):
+            return "Weak"
+        if not re.search("[0-9]", password):
+            return "Weak"
+        if not re.search("[!@#$%^&*()\\-_]", password):
+            return "Medium"
+        return "Strong"
+
+    def get_password_input(self):
+        print("\nChoose Password Option:")
+        print("1. Enter your own password")
+        print("2. Generate strong password")
+
+        choice = input("Enter choice (1/2): ")
+
+        if choice == "1":
+            user_pass = getpass.getpass("Enter your password: ")
+
+            if user_pass.strip() == "":
+                raise EmptyField
+
+            print(colored(f"Password Strength: {self.check_strength(user_pass)}", "yellow"))
+            return user_pass
+
+        elif choice == "2":
+            return self.generate_password()
+
+        else:
+            print(colored("Invalid choice ❌", "red"))
+            return self.get_password_input()
+
+    # ================= LIST PASSWORDS =================
+    def list_passwords(self, filename):
+        if not os.path.isfile(filename):
+            raise PasswordFileDoesNotExist
+
+        with open(filename, "r") as f:
+            data = json.load(f)
+
+        if not data:
+            raise PasswordFileIsEmpty
+
+        return list(data.keys())
+
+    # ================= SAVE =================
+    def __save_password(self, filename, data, nonce, website):
         spinner = Halo(text=colored("Saving", "green"), spinner=self.dots_, color="green")
         spinner.start()
+
         if os.path.isfile(filename):
             try:
-                with open(filename, 'r') as jsondata:
-                    jfile = json.load(jsondata)
-                jfile[website]["nonce"] = nonce
-                jfile[website]["password"] = data
-                with open(filename, 'w') as jsondata:
-                    json.dump(jfile, jsondata, sort_keys=True, indent=4)
-            except KeyError:
-                with open(filename, 'r') as jsondata:
-                    jfile = json.load(jsondata)
-                jfile[website] = {}
-                jfile[website]["nonce"] = nonce
-                jfile[website]["password"] = data
-                with open(filename, 'w') as jsondata:
-                    json.dump(jfile, jsondata, sort_keys=True, indent=4)
-        else: # initialize the file in case it doesn't exist off the start
-            jfile = {website: {}}
-            jfile[website]["nonce"] = nonce
-            jfile[website]["password"] = data
-            with open(filename, 'w') as jsondata:
-                json.dump(jfile, jsondata, sort_keys=True, indent=4)
+                with open(filename, 'r') as f:
+                    jfile = json.load(f)
+            except:
+                jfile = {}
+
+        else:
+            jfile = {}
+
+        jfile[website] = {"nonce": nonce, "password": data}
+
+        with open(filename, 'w') as f:
+            json.dump(jfile, f, indent=4)
+
         spinner.stop()
-        print(colored(f"{self.checkmark_} Saved successfully. Thank you!", "green"))
+        print(colored(f"{self.checkmark_} Saved successfully!", "green"))
 
-
-
+    # ================= ENCRYPT =================
     def encrypt_data(self, filename, data, master_pass, website):
-        """Encrypt and save the data to a file using master password as the key
-        
-        Arguments:
-            filename {str}
-            data {str} -- password to save
-            master_pass {str}
-            website {str} -- website to store password
-        """        
-
-        """Concatenated extra characters in the case that the master password
-        is less than 16 characters. However, this isn't a big safety trade off
-        as the full length master password is hashed and checked for."""
-        concatenated_master = master_pass + "================"
-
-        key = concatenated_master[:16].encode("utf-8")
-
+        key = (master_pass + "================")[:16].encode()
         cipher = AES.new(key, AES.MODE_EAX)
 
-        """A value that must never be reused for any other encryption done with
-        this key saved alongside encrypted password. Converted to hexadecimal
-        to be saved in DB. Later converted back to bytes to decode data"""
         nonce = cipher.nonce.hex()
+        encrypted = cipher.encrypt(data.encode()).hex()
 
-        data_to_encrypt = data.encode("utf-8")
-        # again, bytes is invalid data for JSON so we convert it
-        encrypted_data = cipher.encrypt(data_to_encrypt).hex()
+        self.__save_password(filename, encrypted, nonce, website)
 
-        self.__save_password(filename, encrypted_data, nonce, website)
-
+    # ================= DECRYPT =================
     def decrypt_data(self, master_pass, website, filename):
-        """Return a decrypted password as a string.
-        
-        Arguments:
-            master_pass {str} -- key
-            website {str} -- The password being returned is from this website
-            filename {str} -- database in which the password is stored.
-        
-        Raises:
-            PasswordNotFound: Password is not located in DB
-            PasswordFileDoesNotExist: The db is not initiated
-        
-        Returns:
-            str -- decrypted password
-        """    
-
-        if os.path.isfile(filename):
-            try:
-                with open(filename, 'r') as jdata:
-                    jfile = json.load(jdata)
-                nonce = bytes.fromhex(jfile[website]["nonce"])
-                password = bytes.fromhex(jfile[website]["password"])
-            except KeyError:
-                raise PasswordNotFound
-        else:
+        if not os.path.isfile(filename):
             raise PasswordFileDoesNotExist
-        # add extra characters and take first 16 to make sure key is right.
-        formatted_master_pass = master_pass + "================"
-        master_pass_encoded = formatted_master_pass[:16].encode("utf-8")
-        cipher = AES.new(master_pass_encoded, AES.MODE_EAX, nonce = nonce)
-        plaintext_password = cipher.decrypt(password).decode("utf-8")
 
-        return plaintext_password
+        with open(filename, 'r') as f:
+            jfile = json.load(f)
 
+        if website not in jfile:
+            raise PasswordNotFound
+
+        nonce = bytes.fromhex(jfile[website]["nonce"])
+        password = bytes.fromhex(jfile[website]["password"])
+
+        key = (master_pass + "================")[:16].encode()
+        cipher = AES.new(key, AES.MODE_EAX, nonce=nonce)
+
+        return cipher.decrypt(password).decode()
+
+    # ================= GENERATE =================
     def generate_password(self):
-        """Generates a complex password
-        
-        Raises:
-            UserExits: user types "exit" in length
-            EmptyField: user leaves length field empty
-            PasswordNotLongEnough: raised when user enters a length below 8
-        
-        Returns:
-            str -- complex password
-        """        
+        length = input("Enter Length (min 8): ")
 
-        password = []
-        length = input("Enter Length for Password (At least 8): ")
-
-        if length.lower().strip() == "exit":
+        if length.lower() == "exit":
             raise UserExits
-        elif length.strip() == "":
+
+        if length.strip() == "":
             raise EmptyField
-        elif int(length) < 8:
+
+        if int(length) < 8:
             raise PasswordNotLongEnough
-        else:
-            # generating a password
-            spinner = Halo(text=colored("Generating Password", "green"), spinner=self.dots_, color="green")
-            spinner.start()
-            for i in range(0, int(length)):
-                #choose character from one of the lists randomly
-                password.append(random.choice(random.choice([string.ascii_lowercase, string.ascii_uppercase, string.digits, self.specialChar_])))
 
-            finalPass = "".join(password)
-            spinner.stop()
+        spinner = Halo(text="Generating...", spinner=self.dots_)
+        spinner.start()
 
-            return finalPass
-    
-    def list_passwords(self, filename):
-        """Loads a list of websites in DB
-        
-        Arguments:
-            filename {str} -- DB file
-        
-        Raises:
-            PasswordFileIsEmpty: No Passwords stored in DB
-            PasswordFileDoesNotExist: Password File Not found
-        
-        Returns:
-            str -- List of Passwords
-        """
+        password = [
+            random.choice(string.ascii_uppercase),
+            random.choice(string.ascii_lowercase),
+            random.choice(string.digits),
+            random.choice(self.specialChar_)
+        ]
 
-        if os.path.isfile(filename):
-            with open(filename, 'r') as jsondata:
-                pass_list = json.load(jsondata)
-            
-            passwords_lst = ""
-            for i in pass_list:
-                passwords_lst += "--{}\n".format(i)
-            
-            if passwords_lst == "":
-                raise PasswordFileIsEmpty
-            else:
-                return passwords_lst
-        else:
-            raise PasswordFileDoesNotExist
+        for _ in range(4, int(length)):
+            password.append(random.choice(
+                random.choice([
+                    string.ascii_lowercase,
+                    string.ascii_uppercase,
+                    string.digits,
+                    self.specialChar_
+                ])
+            ))
 
-    def delete_db(self, filename, stored_master, entered_master):
-        """Delete DB/Password file & contents
-        
-        Arguments:
-            filename {str} -- DB/File to delete
-            stored_master {str} -- Stored master password in DB
-            entered_master {str} -- user-entered master password to authenticate
-        
-        Raises:
-            MasterPasswordIncorrect: Entered password does not match stored password
-            PasswordFileDoesNotExist: No file/db to delete
-        """
-        if os.path.isfile(filename):
-            if stored_master == entered_master:
-                # first clear the data
-                spinner = Halo(text=colored("Deleting all password data...", "red"), spinner=self.dots_, color="red")
-                jfile = {}
-                with open(filename, 'w') as jdata:
-                    json.dump(jfile, jdata)
-                # then delete the file
-                os.remove(filename)
-                spinner.stop()
-            else:
-                raise MasterPasswordIncorrect
-        else:
-            raise PasswordFileDoesNotExist
+        random.shuffle(password)
 
+        spinner.stop()
+        return "".join(password)
+
+    # ================= DELETE =================
     def delete_password(self, filename, website):
-        """Deletes a single password from DB
-        
-        Arguments:
-            filename {str} -- Password file/DB
-            website {str} -- Password to delete
-        
-        Raises:
-            PasswordNotFound: No password for given website
-            PasswordFileDoesNotExist: No password file/DB
-        """
-
-        if os.path.isfile(filename):
-            with open(filename, 'r') as jdata:
-                jfile = json.load(jdata)
-            
-            try:
-                jfile.pop(website)
-                with open("db/passwords.json", 'w') as jdata:
-                    json.dump(jfile, jdata, sort_keys=True, indent=4)
-            except KeyError:
-                raise PasswordNotFound
-        else:
+        if not os.path.isfile(filename):
             raise PasswordFileDoesNotExist
 
-    def delete_all_data(self, filename, master_file, stored_master, entered_master):
-        """Deletes ALL data including master password and passwords stored
-        
-        Arguments:
-            filename {str} -- Password db/file
-            master_file {str} -- Where masterpassword is stored
-            stored_master {str} -- The master password that is stored
-            entered_master {str} -- User-entered master password. Used to verify
+        with open(filename, "r") as f:
+            data = json.load(f)
 
-        Raises:
-            MasterPasswordIncorrect: Passwords do not match
-        """
+        if website not in data:
+            raise PasswordNotFound
 
-        if os.path.isfile(master_file) and os.path.isfile(filename): # both files exist
-            if stored_master == entered_master:
-                spinner = Halo(text=colored("Deleting all data...", "red"), spinner=self.dots_, color="red")
-                # clear data
-                jfile = {}
-                with open(master_file, 'w') as jdata:
-                    json.dump(jfile, jdata)
-                with open(filename, 'w') as jdata:
-                    json.dump(jfile, jdata)
-                # delete file
-                os.remove(filename)
-                os.remove(master_file)
-                spinner.stop()
-            else:
-                raise MasterPasswordIncorrect
-        elif os.path.isfile(master_file) and not os.path.isfile(filename): # only master password exists
-            if stored_master == entered_master:
-                spinner = Halo(text=colored("Deleting all data...", "red"), spinner=self.dots_, color="red")
-                # clear data
-                jfile = {}
-                with open(master_file, 'w') as jdata:
-                    json.dump(jfile, jdata)
-                os.remove(master_file)
-                spinner.stop()
-            else:
-                raise MasterPasswordIncorrect
+        del data[website]
+
+        with open(filename, "w") as f:
+            json.dump(data, f, indent=4)
+
+        return True
