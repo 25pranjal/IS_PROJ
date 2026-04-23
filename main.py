@@ -2,8 +2,9 @@ import os
 import json
 import sys
 import getpass
+import hashlib
+import base64
 
-from hashlib import sha256
 from termcolor import colored
 from halo import Halo
 
@@ -24,47 +25,34 @@ def start(obj: DataManip):
     master_file = "db/masterpassword.json"
 
     # =========================
-    # CASE 1: NO MASTER FILE
+    # CASE 1: NO MASTER FILE OR EMPTY FILE
     # =========================
     if not os.path.isfile(master_file):
         print(colored("No master password found. You need to set it first.", "yellow"))
-
-        os.makedirs("db", exist_ok=True)
-
-        master_password = getpass.getpass("Create master password: ")
-        confirm_password = getpass.getpass("Confirm master password: ")
-
-        if master_password != confirm_password:
-            print(colored("Passwords do not match ❌", "red"))
-            return start(obj)
-
-        hash_master = sha256(master_password.encode("utf-8")).hexdigest()
-
-        with open(master_file, "w") as f:
-            json.dump({"Master": hash_master}, f, indent=4)
-
-        print(colored("Setup complete! Restart program 🔄", "green"))
-        obj.generate_recovery_code()
+        setup_new_vault(obj, master_file)
         return
-
-
-    # =========================
-    # CASE 2: LOAD MASTER FILE SAFELY
-    # =========================
+    
+    # Check if file is empty or contains invalid data
     try:
         with open(master_file, "r") as f:
-            jfile = json.load(f)
-
-        stored_master_pass = jfile.get("Master")
-
-        if not stored_master_pass:
-            raise Exception()
-
-    except:
-        print(colored("Master password file corrupted. Resetting setup...", "red"))
-        os.remove(master_file)
-        return start(obj)
-
+            content = f.read().strip()
+            if not content:
+                print(colored("Master password file is empty. Resetting...", "yellow"))
+                setup_new_vault(obj, master_file)
+                return
+            
+            f.seek(0)
+            stored_master_hash = json.load(f)
+            
+            if not stored_master_hash:
+                print(colored("Master password file is empty. Resetting...", "yellow"))
+                setup_new_vault(obj, master_file)
+                return
+                
+    except json.JSONDecodeError:
+        print(colored("Master password file is corrupted. Resetting...", "yellow"))
+        setup_new_vault(obj, master_file)
+        return
 
     # =========================
     # LOGIN LOOP
@@ -76,7 +64,8 @@ def start(obj: DataManip):
                        color="green", spinner=obj.dots_)
         spinner.start()
 
-        if sha256(master_password.encode("utf-8")).hexdigest() == stored_master_pass:
+        # Verify using the secure method
+        if obj.verify_master_password(master_password, stored_master_hash):
             spinner.stop()
             print(colored(f"{obj.checkmark_} Access Granted!", "green"))
 
@@ -120,12 +109,14 @@ def start(obj: DataManip):
             confirm_pass = getpass.getpass("Confirm new master password: ")
 
             if new_pass == confirm_pass:
-                new_hash = sha256(new_pass.encode("utf-8")).hexdigest()
+                new_hash = obj.hash_master_password(new_pass)
 
                 with open(master_file, "w") as f:
-                    json.dump({"Master": new_hash}, f, indent=4)
+                    json.dump(new_hash, f, indent=4)
 
                 print(colored("Master password reset successful 🔄", "green"))
+                print(colored("Please restart the program", "yellow"))
+                sys.exit(0)
             else:
                 print(colored("Passwords do not match ❌", "red"))
         else:
@@ -134,9 +125,36 @@ def start(obj: DataManip):
     exit_program()
 
 
+def setup_new_vault(obj: DataManip, master_file: str):
+    """Helper function to set up a new vault"""
+    os.makedirs("db", exist_ok=True)
+
+    master_password = getpass.getpass("Create master password: ")
+    confirm_password = getpass.getpass("Confirm master password: ")
+
+    if master_password != confirm_password:
+        print(colored("Passwords do not match ❌", "red"))
+        return setup_new_vault(obj, master_file)
+
+    # Hash master password using PBKDF2 (secure method)
+    hashed_data = obj.hash_master_password(master_password)
+
+    with open(master_file, "w") as f:
+        json.dump(hashed_data, f, indent=4)
+
+    print(colored("Setup complete! ✅", "green"))
+    print(colored("Please restart the program to use your vault.", "yellow"))
+    obj.generate_recovery_code()
+    sys.exit(0)
+
+
 # =========================
 # RUN
 # =========================
 if __name__ == "__main__":
+    print(colored("=" * 60, "cyan"))
+    print(colored("🔐 SECURE PASSWORD MANAGER", "cyan"))
+    print(colored("Using PBKDF2 + AES-256 for maximum security", "cyan"))
+    print(colored("=" * 60, "cyan"))
     obj = DataManip()
     start(obj)

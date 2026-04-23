@@ -1,4 +1,5 @@
 import sys
+import json  # ADD THIS IMPORT
 import getpass
 import pyperclip
 
@@ -34,41 +35,43 @@ class Manager:
 
             # LOAD PASSWORD
             elif choice == '2':
-                    try:
-                        result = self.load_password()
+                try:
+                    result = self.load_password()
+                    if result is None:
+                        continue
 
-        # if not found → go back to menu
-                        if result is None:
-                            continue   # THIS IS THE FIX (not return, not recursion)
+                    website, password = result.split(':')
+                    print(colored(f"Password for {website}: {password}", "yellow"))
 
-                        website, password = result.split(':')
+                    copy = input("Copy password to clipboard? (Y/N): ").strip().lower()
+                    if copy == "y":
+                        pyperclip.copy(password)
+                        print(colored("✓ Copied", "green"))
 
-                        print(colored(f"Password for {website}: {password}", "yellow"))
-
-                        copy = input("Copy password to clipboard? (Y/N): ").strip().lower()
-                        if copy == "y":
-                            pyperclip.copy(password)
-                            print(colored("✓ Copied", "green"))
-
-                    except UserExits:
-                                raise UserExits
+                except UserExits:
+                    raise UserExits
+                    
             # DELETE PASSWORD
             elif choice == "3":
                 self.delete_password()
 
-            # DELETE DB
+            # DELETE DB (only passwords)
             elif choice == "5":
                 try:
-                    self.delete_db(self.master_pass_)
+                    self.delete_db()
                 except MasterPasswordIncorrect:
                     print(colored("Incorrect master password", "red"))
+                except Exception as e:
+                    print(colored(f"Error: {e}", "red"))
 
-            # DELETE ALL DATA
+            # DELETE ALL DATA (including master password)
             elif choice == "6":
                 try:
-                    self.delete_all_data(self.master_pass_)
+                    self.delete_all_data()
                 except MasterPasswordIncorrect:
                     print(colored("Incorrect master password", "red"))
+                except Exception as e:
+                    print(colored(f"Error: {e}", "red"))
 
     # ================= MENU =================
     def menu_prompt(self):
@@ -91,8 +94,6 @@ class Manager:
 
     # ================= ADD / UPDATE =================
     def update_db(self):
-        
-
         website = input("Enter website for updating password: ").strip()
 
         if website == "":
@@ -114,14 +115,10 @@ class Manager:
 
     # ================= LOAD =================
     def load_password(self):
-        
-
         website = input("Enter website for the password you want to retrieve: ").strip()
 
         if website.lower() == "exit":
             raise UserExits
-
-        
 
         try:
             password = self.obj_.decrypt_data(self.master_pass_, website, self.filename_)
@@ -129,11 +126,15 @@ class Manager:
 
         except PasswordNotFound:
             print(colored("✗ Password & website not found ✗", "red"))
-            return  None
+            return None
 
         except PasswordFileDoesNotExist:
             print(colored("DB not found", "red"))
             return self.begin()
+
+        except MasterPasswordIncorrect:
+            print(colored("Incorrect master password", "red"))
+            return None
 
     # ================= LIST =================
     def list_passwords(self):
@@ -153,7 +154,6 @@ class Manager:
 
     # ================= DELETE PASSWORD =================
     def delete_password(self):
-
         website = input("Which website password do you want to delete? ").strip()
 
         if website.lower() == "exit":
@@ -168,14 +168,14 @@ class Manager:
 
         except PasswordNotFound:
             print(colored("Website not found", "red"))
-            return   # 🔥 IMPORTANT FIX
+            return
 
         except PasswordFileDoesNotExist:
             print(colored("DB not found", "red"))
             return
 
-    # ================= DELETE DB =================
-    def delete_db(self, stored_master):
+    # ================= DELETE DB (only passwords) =================
+    def delete_db(self):
         confirm = input("Delete ALL passwords? (Y/N): ").strip().lower()
 
         if confirm == "exit":
@@ -187,16 +187,32 @@ class Manager:
             if entered.lower() == "exit":
                 raise UserExits
 
-            self.obj_.delete_db(self.filename_, stored_master, entered)
-            print(colored("✓ DB Deleted", "green"))
-            return self.begin()
+            # Get the stored master hash from file
+            try:
+                with open(self.master_file_, 'r') as f:
+                    master_data = json.load(f)
+                
+                # Pass the master data directly for verification
+                result = self.obj_.delete_db(self.filename_, master_data, entered)
+                if result:
+                    print(colored("✓ All passwords deleted successfully", "green"))
+                
+            except MasterPasswordIncorrect:
+                print(colored("Incorrect master password", "red"))
+            except FileNotFoundError:
+                print(colored("No database found", "red"))
+            except Exception as e:
+                print(colored(f"Error: {e}", "red"))
 
         elif confirm == "n":
             return
 
-    # ================= DELETE ALL =================
-    def delete_all_data(self, stored_master):
+    # ================= DELETE ALL DATA (including master password) =================
+    def delete_all_data(self):
         confirm = input("Delete ALL DATA including master password? (Y/N): ").strip().lower()
+
+        if confirm == "exit":
+            raise UserExits
 
         if confirm == "y":
             entered = getpass.getpass("Enter master password: ")
@@ -204,9 +220,24 @@ class Manager:
             if entered.lower() == "exit":
                 raise UserExits
 
-            self.obj_.delete_all_data(self.filename_, self.master_file_, stored_master, entered)
-            print(colored("✓ All data deleted", "green"))
-            sys.exit()
+            # Get the stored master hash from file
+            try:
+                with open(self.master_file_, 'r') as f:
+                    master_data = json.load(f)
+                
+                # Delete all data
+                result = self.obj_.delete_all_data(self.filename_, self.master_file_, master_data, entered)
+                if result:
+                    print(colored("✓ All data deleted successfully", "green"))
+                    print(colored("Please restart the program", "yellow"))
+                    sys.exit(0)
+                
+            except MasterPasswordIncorrect:
+                print(colored("Incorrect master password", "red"))
+            except FileNotFoundError:
+                print(colored("No database found", "red"))
+            except Exception as e:
+                print(colored(f"Error during deletion: {e}", "red"))
 
         elif confirm == "n":
             return
